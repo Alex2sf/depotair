@@ -78,6 +78,8 @@ class ShiftController extends Controller
             'opened_at'       => $activeShift->start_time->format('d/m/Y H:i'),
         ] : null;
 
+        $isKasir = strtolower((string) $user->role) === 'kasir';
+
         return response()->json([
             'success' => true,
             'is_current_user' => $isCurrentUser,
@@ -86,12 +88,12 @@ class ShiftController extends Controller
                 'cashier_name'   => $activeShift->user?->name ?? $user->name,
                 'user_id'        => $activeShift->user_id,
                 'start_time'     => $activeShift->start_time->format('d/m/Y H:i'),
-                'starting_cash'  => (int) $activeShift->starting_cash,
+                'starting_cash'  => $isKasir ? null : (int) $activeShift->starting_cash,
                 'cash_sales'     => (int) $cashSales,
                 'cash_expenses'  => (int) $cashExpenses,
                 'cash_deposited' => (int) $cashDeposited,
-                'expected_cash'  => (int) $expectedCash,
-                'current_drawer_balance' => (int) $cashierBalance,
+                'expected_cash'  => $isKasir ? null : (int) $expectedCash,
+                'current_drawer_balance' => $isKasir ? null : (int) $cashierBalance,
                 'status'         => $activeShift->status,
             ],
             'last_closed_shift' => $lastClosedShift ? [
@@ -99,13 +101,13 @@ class ShiftController extends Controller
                 'cashier_name'   => $lastClosedShift->user?->name ?? 'Kasir Sebelumnya',
                 'start_time'     => $lastClosedShift->start_time->format('d/m/Y H:i'),
                 'end_time'       => $lastClosedShift->end_time?->format('d/m/Y H:i'),
-                'starting_cash'  => (int) $lastClosedShift->starting_cash,
+                'starting_cash'  => $isKasir ? null : (int) $lastClosedShift->starting_cash,
                 'cash_sales'     => (int) $lastClosedShift->cash_sales,
                 'cash_expenses'  => (int) $lastClosedShift->cash_expenses,
                 'cash_deposited' => (int) $lastClosedShift->cash_deposited,
-                'expected_cash'  => (int) $lastClosedShift->expected_cash,
-                'actual_cash'    => (int) $lastClosedShift->actual_cash,
-                'difference'     => (int) $lastClosedShift->difference,
+                'expected_cash'  => $isKasir ? null : (int) $lastClosedShift->expected_cash,
+                'actual_cash'    => $isKasir ? null : (int) $lastClosedShift->actual_cash,
+                'difference'     => $isKasir ? null : (int) $lastClosedShift->difference,
                 'notes'          => $lastClosedShift->notes,
             ] : null,
             'unclosed_shift_warning' => $unclosedShiftWarning,
@@ -146,9 +148,13 @@ class ShiftController extends Controller
             ], 403);
         }
 
-        // VALIDASI WAJIB: Seluruh pesanan hari ini wajib berstatus COMPLETE atau CANCELLED sebelum shift bisa ditutup
+        // VALIDASI WAJIB: Seluruh pesanan sejak awal shift (atau hari ini) wajib berstatus COMPLETE atau CANCELLED sebelum shift bisa ditutup
+        $checkSince = $shift->start_time->lt(today()->startOfDay())
+            ? $shift->start_time
+            : today()->startOfDay();
+
         $uncompletedOrders = \App\Models\Order::with('customer')
-            ->whereDate('created_at', today())
+            ->where('created_at', '>=', $checkSince)
             ->whereNotIn('status', ['COMPLETE', 'CANCELLED'])
             ->get();
 
@@ -225,6 +231,8 @@ class ShiftController extends Controller
                     'end_time' => $endTime,
                 ]);
 
+            $isKasir = strtolower((string) $user->role) === 'kasir';
+
             return response()->json([
                 'success' => true,
                 'message' => 'Shift berhasil ditutup! Data tersimpan di pembukuan.',
@@ -234,13 +242,13 @@ class ShiftController extends Controller
                     'closed_by'     => $user->name,
                     'start_time'    => $shift->start_time->format('d/m/Y H:i'),
                     'end_time'      => $shift->end_time->format('d/m/Y H:i'),
-                    'starting_cash' => (int) $shift->starting_cash,
+                    'starting_cash' => $isKasir ? null : (int) $shift->starting_cash,
                     'cash_sales'    => (int) $cashSales,
                     'cash_expenses' => (int) $cashExpenses,
                     'cash_deposited'=> (int) $cashDeposited,
-                    'expected_cash' => (int) $expectedCash,
+                    'expected_cash' => $isKasir ? null : (int) $expectedCash,
                     'actual_cash'   => (int) $actualCash,
-                    'difference'    => (int) $difference,
+                    'difference'    => $isKasir ? null : (int) $difference,
                     'notes'         => $shift->notes,
                 ],
             ]);

@@ -18,22 +18,26 @@ class CashController extends Controller
     // 1. Catat transaksi manual (modal awal, beli plastik, dll)
     public function store(CashTransactionRequest $request)
     {
-        $user   = $request->user();
-        $type   = $request->type;
-        $amount = $request->amount;
+        $user    = $request->user();
+        $isKasir = strtolower((string) $user->role) === 'kasir';
+        $type    = $request->type;
+        $amount  = $request->amount;
 
-        return DB::transaction(function () use ($request, $user, $type, $amount) {
+        return DB::transaction(function () use ($request, $user, $isKasir, $type, $amount) {
 
-            // CARI SALDO KASIR SEKARANG
-            $saldoKasirSekarang = CashBalance::where('type', CashBalance::CASHIER)->firstOrFail()->balance;
+            // CARI SALDO KASIR SEKARANG (lockForUpdate untuk cegah race condition)
+            $saldoKasirSekarang = CashBalance::where('type', CashBalance::CASHIER)->lockForUpdate()->firstOrFail()->balance;
 
-            // VALIDASI KHUSUS EXPENSE — INI YANG KAMU TUNGGU-TUNGGU!
+            // VALIDASI KHUSUS EXPENSE
             if ($type === CashTransaction::TYPE_EXPENSE) {
                 if ($amount > $saldoKasirSekarang) {
+                    $msg = $isKasir
+                        ? 'Gagal! Nominal melebihi saldo laci kasir.'
+                        : "Gagal! Saldo kasir tidak cukup.\nSaldo saat ini: Rp " . number_format($saldoKasirSekarang, 0, ',', '.') .
+                          "\nDiminta keluar: Rp " . number_format($amount, 0, ',', '.');
                     return response()->json([
                         'success' => false,
-                        'message' => "Gagal! Saldo kasir tidak cukup.\nSaldo saat ini: Rp " . number_format($saldoKasirSekarang, 0, ',', '.') . 
-                                    "\nDiminta keluar: Rp " . number_format($amount, 0, ',', '.'),
+                        'message' => $msg,
                     ], 400);
                 }
             }
@@ -59,7 +63,7 @@ class CashController extends Controller
             return response()->json([
                 'success' => true,
                 'message' => 'Transaksi kas berhasil dicatat',
-                'saldo_sekarang' => (int) CashBalance::where('type', CashBalance::CASHIER)->first()->balance, // bonus info
+                'saldo_sekarang' => $isKasir ? null : (int) CashBalance::where('type', CashBalance::CASHIER)->first()->balance,
             ]);
         });
     }
@@ -73,8 +77,22 @@ class CashController extends Controller
             'proof_image'   => 'nullable|image|mimes:jpeg,jpg,png,webp|max:10240',
         ]);
 
+        $user         = $request->user();
+        $isKasir      = strtolower((string) $user->role) === 'kasir';
+
+        // GEMBOK SHIFT: Cegah setor jika shift kasir sebelumnya belum ditutup
+        if (in_array($user->role, ['kasir', 'admin'])) {
+            $activeShift = \App\Models\CashierShift::where('status', 'OPEN')->latest('id')->first();
+            if ($activeShift && $activeShift->user_id !== $user->id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Laci kasir terkunci! Kasir sebelumnya (' . ($activeShift->user?->name ?? 'Kasir Lain') . ') belum menutup shift. Harap lakukan serah terima shift terlebih dahulu.',
+                ], 403);
+            }
+        }
+
         $amount       = $request->amount;
-        $recordedBy   = $request->user()->id;
+        $recordedBy   = $user->id;
         $onBehalfOf   = $request->on_behalf_of ?? $recordedBy;
 
         // Simpan foto bukti jika ada
@@ -94,23 +112,29 @@ class CashController extends Controller
             }
         }
 
-        return DB::transaction(function () use ($amount, $recordedBy, $onBehalfOf, $proofImagePath, $request) {
-            $cashier = CashBalance::firstOrCreate(
+        return DB::transaction(function () use ($amount, $recordedBy, $onBehalfOf, $proofImagePath, $request, $isKasir) {
+            CashBalance::firstOrCreate(
                 ['type' => CashBalance::CASHIER],
                 ['balance' => 0]
             );
+            $cashier = CashBalance::where('type', CashBalance::CASHIER)->lockForUpdate()->firstOrFail();
 
             if ($amount > $cashier->balance) {
+                $msg = $isKasir
+                    ? 'Saldo laci kasir tidak mencukupi untuk nominal setoran ini.'
+                    : 'Saldo kasir tidak cukup! Saldo saat ini: Rp ' . number_format($cashier->balance, 0, ',', '.');
                 return response()->json([
-                    'success' => false, 
-                    'message' => 'Saldo kasir tidak cukup! Saldo saat ini: Rp ' . number_format($cashier->balance, 0, ',', '.')
+                    'success' => false,
+                    'message' => $msg,
                 ], 400);
             }
 
-            $main = CashBalance::firstOrCreate(
+            CashBalance::firstOrCreate(
                 ['type' => CashBalance::MAIN],
                 ['balance' => 0]
             );
+            $main = CashBalance::where('type', CashBalance::MAIN)->lockForUpdate()->firstOrFail();
+
             $cashier->decrement('balance', $amount);
             $main->increment('balance', $amount);
 
@@ -131,8 +155,8 @@ class CashController extends Controller
                 'success' => true,
                 'message' => "Berhasil setor Rp " . number_format($amount, 0, ',', '.') . " atas nama {$userName}!",
                 'data'    => [
-                    'saldo_kasir'     => (int) $cashier->fresh()->balance,
-                    'saldo_kas_besar' => (int) $main->fresh()->balance,
+                    'saldo_kasir'     => $isKasir ? null : (int) $cashier->fresh()->balance,
+                    'saldo_kas_besar' => $isKasir ? null : (int) $main->fresh()->balance,
                     'proof_image_url' => $transaction->proof_image_url,
                 ],
             ]);
@@ -186,13 +210,15 @@ class CashController extends Controller
             'CORPORATE'=> $pemasukanOrders['CORPORATE'] ?? 0,
         ];
 
+        $isKasir = strtolower((string) $user->role) === 'kasir';
+
         return response()->json([
             'success' => true,
-            'kas_kasir'               => (int) $cashier,
-            'kas_besar'               => (int) $main,
-            'current_drawer_balance'  => (int) $cashier,
-            'current_owner_balance'   => (int) $main,
-            'total_kas'               => (int) ($cashier + $main),
+            'kas_kasir'               => $isKasir ? null : (int) $cashier,
+            'kas_besar'               => $isKasir ? null : (int) $main,
+            'current_drawer_balance'  => $isKasir ? null : (int) $cashier,
+            'current_owner_balance'   => $isKasir ? null : (int) $main,
+            'total_kas'               => $isKasir ? null : (int) ($cashier + $main),
             'pending_total'           => $pendingTotal,
             'riwayat'   => $todayTransactions->map(function ($t) {
                 $isSetor = $t->type === 'DEPOSIT' && str_contains(strtolower((string) $t->description), 'setor');

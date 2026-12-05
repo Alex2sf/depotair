@@ -69,15 +69,20 @@ class CashierPurchaseController extends Controller
             }
         }
 
-        return DB::transaction(function () use ($user, $category, $productId, $quantity, $amount, $description, $proofImagePath) {
-            // 1. Cek saldo laci kasir mencukupi
-            $cashierBalance = CashBalance::where('type', CashBalance::CASHIER)->firstOrFail();
+        $isKasir = strtolower((string) $user->role) === 'kasir';
+
+        return DB::transaction(function () use ($user, $isKasir, $category, $productId, $quantity, $amount, $description, $proofImagePath) {
+            // 1. Cek saldo laci kasir mencukupi (lockForUpdate untuk cegah race condition)
+            $cashierBalance = CashBalance::where('type', CashBalance::CASHIER)->lockForUpdate()->firstOrFail();
 
             if ($amount > $cashierBalance->balance) {
+                $msg = $isKasir
+                    ? 'Saldo laci kasir tidak cukup untuk biaya belanja Rp ' . number_format($amount, 0, ',', '.') . '.'
+                    : "Saldo laci kasir tidak cukup!\nSaldo saat ini: Rp " . number_format($cashierBalance->balance, 0, ',', '.') .
+                      "\nBiaya belanja: Rp " . number_format($amount, 0, ',', '.');
                 return response()->json([
                     'success' => false,
-                    'message' => "Saldo laci kasir tidak cukup!\nSaldo saat ini: Rp " . number_format($cashierBalance->balance, 0, ',', '.') .
-                                 "\nBiaya belanja: Rp " . number_format($amount, 0, ',', '.'),
+                    'message' => $msg,
                 ], 400);
             }
 
@@ -149,7 +154,7 @@ class CashierPurchaseController extends Controller
                     'amount'          => $purchase->amount,
                     'product_name'    => $productName,
                     'quantity_added'  => $quantity,
-                    'drawer_balance'  => (int) $cashierBalance->fresh()->balance,
+                    'drawer_balance'  => $isKasir ? null : (int) $cashierBalance->fresh()->balance,
                     'proof_image_url' => $purchase->proof_image_url,
                 ]
             ]);
