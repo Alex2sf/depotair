@@ -200,7 +200,11 @@
                             <td class="sep"><span class="kk-end {{ $row['closing'] < 0 ? 'neg' : '' }}">{{ $num($row['closing']) }}</span></td>
                             <td>{{ $num($row['current']) }}</td>
                             <td>
-                                @if ($row['history_gap'] === 0)
+                                @if (!($row['comparable'] ?? true))
+                                    <span class="kk-badge" title="Periode berakhir sebelum hari ini, jadi stok akhir tanggal tersebut tidak dibandingkan dengan stok sistem live hari ini ({{ $num($row['current']) }}).">
+                                        Tanggal lalu
+                                    </span>
+                                @elseif ($row['history_gap'] === 0)
                                     <span class="kk-badge ok">✓ Cocok</span>
                                 @else
                                     <span class="kk-badge warn" title="Stok sistem {{ $num($row['current']) }}, hasil hitung riwayat {{ $num($row['closing']) }}. Ada perubahan stok yang tidak tercatat di riwayat.">

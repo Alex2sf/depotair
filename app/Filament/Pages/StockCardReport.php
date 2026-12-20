@@ -112,6 +112,7 @@ class StockCardReport extends Page
         $comparable = $to->copy()->startOfDay()->gte(now()->startOfDay());
 
         return array_map(function (array $row) use ($comparable) {
+            $row['comparable'] = $comparable;
             $row['history_gap'] = $comparable ? ((int) $row['current'] - (int) $row['closing']) : 0;
             $row['opname_issue'] = $row['opname_at'] !== null && (int) $row['opname_difference'] !== 0;
             $row['has_issue'] = $row['history_gap'] !== 0 || $row['opname_issue'] || (int) $row['closing'] < 0;
